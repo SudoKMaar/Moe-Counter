@@ -1,161 +1,218 @@
 "use strict";
 
-const fs = require("fs");
-const config = require("config-yml");
+require('dotenv').config();
 const express = require("express");
 const compression = require("compression");
-const cron = require("node-cron");
-const db = require("./db");
-const themify = require("./utils/themify");
-const axios = require("axios");
-const PLACES = 7;
-const urlToPing = "http://moe-counter-krfg.onrender.com/get/@Server";
-const app = express();
-const mysql = require("mysql2");
-require("dotenv").config();
-const distalk = process.env.DISTALK_DB_URL;
+const { createServer } = require('http');
+const path = require('path');
+const { z } = require("zod");
 
-app.use(express.static("assets"));
+const db = require("./db");
+const { themeList, themeGroups, getThemeGroups, getCountImage } = require("./utils/themify");
+const { cors, ZodValid } = require("./utils/middleware");
+const { randomArray, logger } = require("./utils");
+const { createStatistics } = require('./utils/statistics');
+const { setupFrontend } = require('./utils/frontend');
+
+const app = express();
+const listener = createServer(app);
+const frontend = express.Router();
+const statistics = createStatistics(db, logger);
+const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res)).catch(next);
+const nameParams = z.object({ name: z.string().min(1).max(32) });
+
+function collectStatistics(req, res, next) {
+  res.once('finish', () => {
+    if (res.statusCode >= 200 && res.statusCode < 300 && res.locals.counted) {
+      statistics.record(req.params.name, req.get('Referer'), process.env.APP_SITE || `${req.protocol}://${req.get('host')}`, Date.now(), {
+        country: req.get('CF-IPCountry'),
+        language: req.get('Accept-Language')
+      });
+    }
+  });
+  next();
+}
+
 app.use(compression());
+app.use(cors());
+app.use(frontend);
+app.use(express.static(path.join(__dirname, 'assets')));
 app.set("view engine", "pug");
 
-app.get("/", (req, res) => {
-  const site = config.app.site || `${req.protocol}://${req.get("host")}`;
-  res.render("index", { site });
+app.get(['/', '/rank'], (req, res) => {
+  const page = req.path === '/rank' ? 'rank' : 'home'
+  const site = process.env.APP_SITE || `${req.protocol}://${req.get('host')}`
+  const ga_id = process.env.GA_ID || null
+  const themes = Object.keys(themeList).map((name) => ({ name, groups: getThemeGroups(name) }))
+
+  res.render(page, {
+    site,
+    ga_id,
+    themeCount: themes.length,
+    page,
+    // Theme names and groups go to the front end; images are rendered on demand by /@:name
+    globalData: JSON.stringify({ site, page, groups: themeGroups, themes }).replace(/</g, '\\u003c'),
+  })
 });
+
+// Counter detail page; renders client side from /api/stats/series/:name
+app.get('/view/@:name', ZodValid({ params: nameParams }), (req, res) => {
+  const name = req.params.name
+  const site = process.env.APP_SITE || `${req.protocol}://${req.get('host')}`
+
+  res.render('view', {
+    site,
+    ga_id: process.env.GA_ID || null,
+    themeCount: Object.keys(themeList).length,
+    page: 'view',
+    name,
+    globalData: JSON.stringify({
+      site,
+      page: 'view',
+      name,
+      groups: themeGroups,
+      themes: Object.keys(themeList).map((theme) => ({ name: theme, groups: getThemeGroups(theme) }))
+    }).replace(/</g, '\\u003c'),
+  })
+});
+
+app.get('/api/stats/series/:name', ZodValid({ params: nameParams }), asyncRoute(async (req, res) => {
+  res.set('cache-control', 'no-store');
+  res.json(await statistics.series(req.params.name));
+}));
 
 // get the image
-app.get("/get/@:name", async (req, res) => {
-  const { name } = req.params;
-  const { theme = "moebooru" } = req.query;
-  let length = PLACES;
+app.get(["/@:name", "/get/@:name"],
+  ZodValid({
+    params: nameParams,
+    query: z.object({
+      theme: z.string().default("moebooru"),
+      padding: z.coerce.number().int().min(0).max(16).default(7),
+      offset: z.coerce.number().min(-500).max(500).default(0),
+      align: z.enum(["top", "center", "bottom"]).default("top"),
+      scale: z.coerce.number().min(0.1).max(2).default(1),
+      pixelated: z.enum(["0", "1"]).default("1"),
+      darkmode: z.enum(["0", "1", "auto"]).default("auto"),
 
-  // This helps with GitHub's image cache
-  res.set({
-    "content-type": "image/svg+xml",
-    "cache-control": "max-age=0, no-cache, no-store, must-revalidate",
-  });
+      // Unusual Options
+      num: z.coerce.number().int().min(0).max(1e15).default(0), // a carry-safe integer, less than `2^53-1`, and aesthetically pleasing in decimal.
+      prefix: z.coerce.number().int().min(-1).max(999999).default(-1)
+    })
+  }),
+  collectStatistics,
+  asyncRoute(async (req, res) => {
+    const { name } = req.params;
+    let { theme = "moebooru", num = 0, ...rest } = req.query;
 
-  const data = await getCountByName(name);
-
-  if (name === "demo") {
+    // This helps with GitHub's image cache
     res.set({
-      "cache-control": "max-age=31536000",
-    });
-    length = 10;
-  }
-
-  // Send the generated SVG as the result
-  const renderSvg = themify.getCountImage({ count: data.num, theme, length });
-  res.send(renderSvg);
-
-  console.log(
-    data,
-    `theme: ${theme}`,
-    `ref: ${req.get("Referrer") || null}`,
-    `ua: ${req.get("User-Agent") || null}`
-  );
-});
-
-// JSON record
-app.get("/record/@:name", async (req, res) => {
-  const { name } = req.params;
-
-  const data = await getCountByName(name);
-
-  res.json(data);
-});
-
-app.get("/heart-beat", (req, res) => {
-  res.set({
-    "cache-control": "max-age=0, no-cache, no-store, must-revalidate",
-  });
-
-  res.send("alive");
-  console.log("heart-beat");
-});
-
-const listener = app.listen(config.app.port || 3000, () => {
-  console.log("Your app is listening on port " + listener.address().port);
-});
-
-let __cache_counter = {},
-  shouldPush = false;
-
-setInterval(() => {
-  shouldPush = true;
-}, 1000 * 60);
-
-async function pushDB() {
-  if (!shouldPush) return;
-
-  try {
-    shouldPush = false;
-    if (Object.keys(__cache_counter).length === 0) return;
-
-    console.log("pushDB", __cache_counter);
-
-    const counters = Object.keys(__cache_counter).map((key) => {
-      return {
-        name: key,
-        num: __cache_counter[key],
-      };
+      "content-type": "image/svg+xml",
+      "cache-control": "max-age=0, no-cache, no-store, must-revalidate",
     });
 
-    await db.setNumMulti(counters);
-    __cache_counter = {};
-  } catch (error) {
-    console.log("pushDB is error: ", error);
-  }
-}
+    const data = await statistics.getCounter(String(name), Number(num));
 
-async function getCountByName(name) {
-  const defaultCount = { name, num: 0 };
-
-  if (name === "demo") return { name, num: "0123456789" };
-
-  try {
-    if (!(name in __cache_counter)) {
-      const counter = (await db.getNum(name)) || defaultCount;
-      __cache_counter[name] = counter.num + 1;
-    } else {
-      __cache_counter[name]++;
+    if (name === "demo") {
+      res.set("cache-control", "max-age=31536000");
     }
 
-    pushDB();
+    if (theme === "random") {
+      theme = randomArray(Object.keys(themeList));
+    }
 
-    return { name, num: __cache_counter[name] };
-  } catch (error) {
-    console.log("get count by name is error: ", error);
-    return defaultCount;
-  }
-}
+    // Send the generated SVG as the result
+    const renderSvg = getCountImage({
+      count: data.num,
+      theme,
+      ...rest
+    });
 
-cron.schedule("*/14 * * * *", async () => {
-  try {
-    const response = await axios.get(urlToPing);
-    console.log(`Pinged ${urlToPing} - Status Code: ${response.status}`);
-  } catch (error) {
-    console.error(`Error pinging ${urlToPing}: ${error.message}`);
-  }
+    res.locals.counted = name !== 'demo' && num === 0;
+    res.send(renderSvg);
+
+    logger.debug(
+      data,
+      { theme, ...req.query },
+      `ip: ${req.headers['x-forwarded-for'] || req.connection.remoteAddress}`,
+      `ref: ${req.get("Referrer") || null}`,
+      `ua: ${req.get("User-Agent") || null}`
+    );
+  })
+);
+
+// JSON record
+app.get("/record/@:name", ZodValid({ params: nameParams }), collectStatistics, asyncRoute(async (req, res) => {
+  const { name } = req.params;
+
+  const data = await statistics.getCounter(name);
+
+  res.locals.counted = name !== 'demo';
+  res.json(data);
+}));
+
+app.get('/api/rank', ZodValid({ query: z.object({ sort: z.enum(['rpm', 'total', '24h']).default('rpm') }) }), asyncRoute(async (req, res) => {
+  res.set('cache-control', 'no-store');
+  res.json(await statistics.rank(req.query.sort));
+}));
+
+app.get('/api/stats/summary', asyncRoute(async (req, res) => {
+  res.set('cache-control', 'no-store');
+  res.json(await statistics.summary());
+}));
+
+app.get('/api/stats/traffic', ZodValid({ query: z.object({
+  granularity: z.enum(['minute', 'hour']).default('minute'),
+  range: z.enum(['24h', '7d']).default('24h')
+}).refine(query => query.granularity === 'hour' || query.range === '24h', { message: 'Minute data supports the 24h range.' }) }), asyncRoute(async (req, res) => {
+  res.set('cache-control', 'no-store');
+  res.json(await statistics.traffic(req.query.granularity, req.query.range));
+}));
+
+app.get("/heart-beat", (req, res) => {
+  res.set("cache-control", "max-age=0, no-cache, no-store, must-revalidate");
+  res.send("alive");
+  logger.debug("heart-beat");
 });
 
-async function executeMySQLQuery() {
-  try {
-    const connection = await mysql.createConnection(distalk);
-    const [rows] = await connection.promise().query("SHOW TABLES");
-    const tableNames = Object.values(rows[0]);
-    console.log("MySQL Query Result - Tables:", tableNames);
-    await connection.end();
-  } catch (error) {
-    console.error("Error executing MySQL query:", error.message);
-  }
-}
+app.use((error, req, res, next) => {
+  logger.error('Request failed:', error);
+  if (res.headersSent) return next(error);
+  res.status(503).json({ message: 'The service is temporarily unavailable. Please try again.' });
+});
 
-cron.schedule("0 0 */10 * *", async () => {
-  try {
-    await executeMySQLQuery();
-  } catch (error) {
-    console.error("Error in cron job:", error.message);
-  }
+let vite;
+setupFrontend(app, frontend, listener).then(viteServer => {
+  vite = viteServer;
+  return statistics.init();
+}).then(() => {
+  listener.listen(process.env.APP_PORT || 3000, () => {
+    logger.info('Your app is listening on port ' + listener.address().port);
+  });
+  listener.once('error', async error => {
+    logger.error('Server startup failed:', error);
+    process.exitCode = 1;
+    await vite?.close();
+    await statistics.close();
+  });
+  let closing = false;
+  const shutdown = async () => {
+    if (closing) return;
+    closing = true;
+    try {
+      await vite?.close();
+      await new Promise(resolve => listener.close(resolve));
+      await statistics.close();
+    } catch (error) {
+      logger.error('Shutdown failed:', error);
+      process.exitCode = 1;
+      await db.close();
+    }
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
+}).catch(async error => {
+  logger.error('Service initialization failed:', error);
+  process.exitCode = 1;
+  await vite?.close();
+  await db.close();
 });
