@@ -328,6 +328,10 @@ $ pnpm install
 $ pnpm start
 ```
 
+### Deploying on Render
+
+Use a Node web service with build command `corepack enable && pnpm install --frozen-lockfile && pnpm build` and start command `pnpm start` (`.node-version` pins Node 22). Set `DB_TYPE=mongodb` and `DB_URL`: the disk is wiped on every restart, so SQLite loses the counts. On the free plan the service pings its own `/heart-beat` every 14 minutes so it does not spin down; heart-beats are not counted as views.
+
 ### Configuration
 
 Set `.env` file to specify the environment variables. *[.env.example](./.env.example)*

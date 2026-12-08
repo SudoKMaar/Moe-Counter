@@ -3,7 +3,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { Icon } from './ui'
 import { useLanguage } from '../hooks/useLanguage'
 
-const REPO_URL = 'https://github.com/journey-ad/Moe-Counter'
+const REPO_URL = 'https://github.com/SudoKMaar/Moe-Counter'
 
 export function SiteFooter({
   site,

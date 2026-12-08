@@ -25,6 +25,7 @@
     "jsvectormap": "1.7.0",
     "mime-types": "^2.1.35",
     "mongoose": "^8.15.1",
+    "mysql2": "^3.26.1",
     "party-js": "2.2.0",
     "preact": "10.29.8",
     "pug": "^3.0.3",

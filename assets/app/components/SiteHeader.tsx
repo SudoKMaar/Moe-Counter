@@ -7,7 +7,7 @@ import { SideNav } from './SideNav'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { Icon } from './ui'
 
-const REPO_URL = 'https://github.com/journey-ad/Moe-Counter'
+const REPO_URL = 'https://github.com/SudoKMaar/Moe-Counter'
 
 export function SiteHeader({
   site,

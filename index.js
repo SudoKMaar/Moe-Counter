@@ -13,6 +13,7 @@ const { cors, ZodValid } = require("./utils/middleware");
 const { randomArray, logger } = require("./utils");
 const { createStatistics } = require('./utils/statistics');
 const { setupFrontend } = require('./utils/frontend');
+const { startKeepAlive } = require('./utils/keep-alive');
 
 const app = express();
 const listener = createServer(app);
@@ -181,12 +182,14 @@ app.use((error, req, res, next) => {
 });
 
 let vite;
+let stopKeepAlive;
 setupFrontend(app, frontend, listener).then(viteServer => {
   vite = viteServer;
   return statistics.init();
 }).then(() => {
   listener.listen(process.env.APP_PORT || 3000, () => {
     logger.info('Your app is listening on port ' + listener.address().port);
+    stopKeepAlive = startKeepAlive({ logger });
   });
   listener.once('error', async error => {
     logger.error('Server startup failed:', error);
@@ -198,6 +201,7 @@ setupFrontend(app, frontend, listener).then(viteServer => {
   const shutdown = async () => {
     if (closing) return;
     closing = true;
+    stopKeepAlive?.();
     try {
       await vite?.close();
       await new Promise(resolve => listener.close(resolve));
