@@ -1,0 +1,46 @@
+doctype html
+html(lang='en')
+  head
+    meta(charset='UTF-8')
+    meta(name='viewport', content='width=device-width, initial-scale=1')
+    block meta
+    meta(name='theme-color', content='#faf8f5')
+    link(rel='icon', type='image/png', href=`${site}/favicon.png`)
+    script.
+      try {
+        const appearance = localStorage.getItem('moe-counter-appearance');
+        if (appearance === 'dark' || appearance === 'light') document.documentElement.dataset.appearance = appearance;
+      } catch {}
+    each stylesheet in frontend.styles
+      link(rel='stylesheet', href=stylesheet)
+    each preload in frontend.preloads
+      link(rel='modulepreload', href=preload)
+    if ga_id
+      <!-- Global site tag (gtag.js) - Google Analytics -->
+      script(async, src=`https://www.googletagmanager.com/gtag/js?id=${ga_id}`)
+    script.
+      window.dataLayer = window.dataLayer || [];
+      function gtag() { dataLayer.push(arguments); }
+      gtag('js', new Date());
+
+      gtag('config', '#{ga_id}');
+
+      function _evt_push(type, category, label) {
+        gtag('event', type, {
+          'event_category' : category,
+          'event_label' : label
+        });
+      }
+
+    script(type='application/json', id='global-data') !{globalData}
+
+  body
+    div#app
+
+    noscript
+      block noscript
+
+    block scripts
+    if frontend.dev
+      script(type='module', src='/@vite/client')
+    script(type='module', src=frontend.script)
